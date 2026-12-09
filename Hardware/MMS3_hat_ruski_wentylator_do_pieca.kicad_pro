@@ -259,6 +259,7 @@
         {
           "td_allow_use_two_tracks": true,
           "td_curve_segcount": 0,
+          "td_enabled": false,
           "td_height_ratio": 1.0,
           "td_length_ratio": 0.5,
           "td_maxheight": 2.0,
@@ -270,6 +271,7 @@
         {
           "td_allow_use_two_tracks": true,
           "td_curve_segcount": 0,
+          "td_enabled": false,
           "td_height_ratio": 1.0,
           "td_length_ratio": 0.5,
           "td_maxheight": 2.0,
@@ -281,6 +283,7 @@
         {
           "td_allow_use_two_tracks": true,
           "td_curve_segcount": 0,
+          "td_enabled": false,
           "td_height_ratio": 1.0,
           "td_length_ratio": 0.5,
           "td_maxheight": 2.0,
@@ -566,6 +569,7 @@
       "pin_to_pin": "error",
       "power_pin_not_driven": "error",
       "same_local_global_label": "warning",
+      "same_local_global_power": "warning",
       "similar_label_and_power": "warning",
       "similar_labels": "warning",
       "similar_power": "warning",
@@ -693,16 +697,13 @@
     "meta": {
       "version": 5
     },
-    "net_colors": null,
+    "net_colors": {},
     "netclass_assignments": {
       "/Boost Converter/Boost_In": [
         "50V"
       ],
       "/Boost Converter/Boost_Out": [
         "50V"
-      ],
-      "/Boost Converter/R_Var_GND": [
-        "50V "
       ],
       "/Boost Converter/SW_NODE": [
         "50V"
@@ -712,18 +713,6 @@
       ],
       "BRD_VIN": [
         "50V"
-      ],
-      "Net-(D4-K)": [
-        "50V "
-      ],
-      "Net-(J8-Pin_1)": [
-        "50V "
-      ],
-      "U_reg": [
-        "50V "
-      ],
-      "Vin": [
-        "50V "
       ]
     },
     "netclass_patterns": [
@@ -1241,7 +1230,7 @@
         "uuid": "6596548a-44e0-46d8-8624-fd71cf4a3e17"
       }
     ],
-    "used_designators": "C3,C5,S1,X2,U7,R7-8",
+    "used_designators": "C3,C5,R7-8,S1,U7,X2",
     "variants": []
   },
   "sheets": [
