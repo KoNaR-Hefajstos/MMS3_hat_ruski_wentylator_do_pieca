@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+chainbus_i2c: &i2c2 {};
+
+/ {
+    /* Parent Chainbus Hardware Controller */
+    chainbus0: chainbus {
+        compatible = "konar,mms-chainbus";
+        status = "okay";
+
+        cs-gpios = <&gpioc 9 GPIO_ACTIVE_LOW>,  /* Slot 0 */
+               <&gpiob 5 GPIO_ACTIVE_LOW>,  /* Slot 1 */
+               <&gpioa 7 GPIO_ACTIVE_LOW>,  /* Slot 2 */
+               <&gpioa 6 GPIO_ACTIVE_LOW>,  /* Slot 3 */
+               <&gpioa 5 GPIO_ACTIVE_LOW>,  /* Slot 4 */
+               <&gpioc 6 GPIO_ACTIVE_LOW>,  /* Slot 5 */
+               <&gpioc 7 GPIO_ACTIVE_LOW>,  /* Slot 6 */
+               <&gpioc 8 GPIO_ACTIVE_LOW>;  /* Slot 7 */
+
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        /* Fan HAT, locked to slot 0. Change reg for another slot. */
+        hat_fan: hat@0 {
+            compatible = "konar,mms-hat";
+            reg = <0>;
+            label = "Ruski wentylator do pieca HAT";
+
+            slot0_i2c: i2c-bridge {
+                compatible = "konar,mms-hat-i2c-bridge";
+                i2c-bus = <&chainbus_i2c>;
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                fan_ctrl: ch32v003@42 {
+                    compatible = "konar,ch32v003_as_i2c_slave";
+                    reg = <0x42>;
+                    status = "okay";
+                };
+            };
+        };
+    };
+};

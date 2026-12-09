@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  CH32V003 running the MMS3 fan HAT firmware as an I2C slave.
+  It controls the XL6019 boost converter output voltage.
+
+  Register map, multi-byte values are little-endian:
+    0x00  TARGET_V  float32  RW  output voltage setpoint [V], 12.0 .. LIMIT_V
+    0x04  LIMIT_V   float32  RW  maximum allowed setpoint [V], 12.0 .. 30.0
+    0x08  ENABLE    uint8    RW  bit0 = boost converter enable
+
+compatible: "konar,ch32v003_as_i2c_slave"
+
+include: i2c-device.yaml

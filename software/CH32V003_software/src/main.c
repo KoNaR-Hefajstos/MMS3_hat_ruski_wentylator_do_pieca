@@ -1,6 +1,8 @@
 #include "ch32fun.h"
+#include "i2c_slave.h"
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 /* ==========================================================================
  * Circuit & Safety Constants
@@ -14,32 +16,19 @@
 #define MAXIMUM_OUTPUT_VOLTAGE_MV  30000   // 30.0V absolute maximum, requests above are rejected
 #define MIN_TARGET_MV       12500       // ~12.5V physical bottom limit (pot at full scale)
 
-/* Pin definitions on Port C and Port D */
-#define PIN_BOOST_EN        3   // PC3
-#define PIN_SCK             5   // PC5
-#define PIN_MOSI            6   // PC6
-#define PIN_MISO            7   // PC7
-#define PIN_CS              2   // PD2
+/* Pins (SPI1 uses its fixed pins: SCK = PC5, MOSI = PC6, MISO = PC7) */
+#define PIN_BOOST_EN        PC3
+#define PIN_CS              PD2
 
 /* ==========================================================================
- * SPI1 Helper Functions (Bare-Metal / ch32fun)
+ * SPI1 via ch32fun's ch32v003_SPI.h extralib
  * ========================================================================== */
-static inline void spi_cs_low(void) {
-    GPIOD->BCR = (1 << PIN_CS);
-}
-
-static inline void spi_cs_high(void) {
-    GPIOD->BSHR = (1 << PIN_CS);
-}
-
-static uint8_t spi_transfer(uint8_t data) {
-    // Wait until transmit buffer is empty (TXE)
-    while (!(SPI1->STATR & SPI_STATR_TXE));
-    SPI1->DATAR = data;
-    // Wait until receive buffer is full (RXNE)
-    while (!(SPI1->STATR & SPI_STATR_RXNE));
-    return (uint8_t)SPI1->DATAR;
-}
+#define CH32V003_SPI_SPEED_HZ               6000000     // library divider math gives ~3 MHz real, MCP4161 max is 10 MHz
+#define CH32V003_SPI_DIRECTION_2LINE_TXRX
+#define CH32V003_SPI_CLK_MODE_POL0_PHA0                 // MCP4161 SPI mode 0,0
+#define CH32V003_SPI_NSS_SOFTWARE_ANY_MANUAL            // CS on PD2, driven below
+#define CH32V003_SPI_IMPLEMENTATION
+#include "ch32v003_SPI.h"
 
 static void mcp4161_write(uint16_t step) {
     if (step > 256) {
@@ -52,58 +41,41 @@ static void mcp4161_write(uint16_t step) {
     uint8_t cmd_byte  = (uint8_t)((step >> 8) & 0x01);
     uint8_t data_byte = (uint8_t)(step & 0xFF);
 
-    spi_cs_low();
-    spi_transfer(cmd_byte);
-    spi_transfer(data_byte);
-    while (SPI1->STATR & SPI_STATR_BSY);    // Wait until transmission completes
-    spi_cs_high();
+    funDigitalWrite(PIN_CS, FUN_LOW);
+    SPI_transfer_8(cmd_byte);
+    SPI_transfer_8(data_byte);
+    SPI_wait_transmit_finished();
+    funDigitalWrite(PIN_CS, FUN_HIGH);
 }
 
 /* ==========================================================================
  * Hardware Initialization
  * ========================================================================== */
 static inline void boost_off(void) {
-    GPIOC->BCR = (1 << PIN_BOOST_EN);
+    funDigitalWrite(PIN_BOOST_EN, FUN_LOW);
 }
 
 static inline void boost_on(void) {
-    GPIOC->BSHR = (1 << PIN_BOOST_EN);
+    funDigitalWrite(PIN_BOOST_EN, FUN_HIGH);
 }
 
-// Force Boost EN (PC3) LOW as 10MHz Push-Pull Output. Safe to call before SystemInit().
+// Force Boost EN (PC3) LOW as push-pull output. Safe to call before SystemInit().
 void boost_en_init(void) {
-    RCC->APB2PCENR |= RCC_APB2Periph_GPIOC;
+    funGpioInitAll();
     boost_off();                            // Output latch LOW before the pin becomes an output
-    GPIOC->CFGLR &= ~(0xF << (PIN_BOOST_EN * 4));
-    GPIOC->CFGLR |=  (GPIO_Speed_10MHz | GPIO_CNF_OUT_PP) << (PIN_BOOST_EN * 4);
-    boost_off();
+    funPinMode(PIN_BOOST_EN, GPIO_CFGLR_OUT_10Mhz_PP);
 }
 
 void hardware_init(void) {
-    // 1. Enable APB2 peripheral clocks: GPIOC, GPIOD, and SPI1
-    RCC->APB2PCENR |= RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD | RCC_APB2Periph_SPI1;
+    funGpioInitAll();
 
-    // 2. Configure CS (PD2) as Output Push-Pull, default HIGH (deselected)
-    GPIOD->BSHR = (1 << PIN_CS);
-    GPIOD->CFGLR &= ~(0xF << (PIN_CS * 4));
-    GPIOD->CFGLR |=  (GPIO_Speed_10MHz | GPIO_CNF_OUT_PP) << (PIN_CS * 4);
-    GPIOD->BSHR = (1 << PIN_CS);
+    // CS (PD2) push-pull output, idle HIGH (deselected)
+    funDigitalWrite(PIN_CS, FUN_HIGH);
+    funPinMode(PIN_CS, GPIO_CFGLR_OUT_10Mhz_PP);
 
-    // 3. Configure SPI Pins on Port C:
-    //    PC5 (SCK)  -> Alternate Function Output Push-Pull
-    //    PC6 (MOSI) -> Alternate Function Output Push-Pull
-    //    PC7 (MISO) -> Floating Input
-    GPIOC->CFGLR &= ~( (0xF << (PIN_SCK * 4)) | (0xF << (PIN_MOSI * 4)) | (0xF << (PIN_MISO * 4)) );
-    GPIOC->CFGLR |=  ( (GPIO_Speed_10MHz | GPIO_CNF_OUT_PP_AF) << (PIN_SCK * 4) ) |
-                     ( (GPIO_Speed_10MHz | GPIO_CNF_OUT_PP_AF) << (PIN_MOSI * 4) ) |
-                     ( (GPIO_CNF_IN_FLOATING)                   << (PIN_MISO * 4) );
-
-    // 4. Setup SPI1: Master mode, Mode 0,0, Software NSS, Prescaler = 8 (~6 MHz clock)
-    SPI1->CTLR1 = SPI_CTLR1_MSTR |
-                  SPI_CTLR1_SSM  |
-                  SPI_CTLR1_SSI  |
-                  SPI_CTLR1_BR_1 |          // PCLK / 8
-                  SPI_CTLR1_SPE;            // Enable SPI
+    // SPI1 master, mode 0,0, pins PC5/PC6/PC7 set up by the library
+    SPI_init();
+    SPI_begin_8();
 }
 
 /* ==========================================================================
@@ -150,29 +122,134 @@ bool set_target_voltage_mv(uint32_t target_mv) {
     return true;
 }
 
+
 /* ==========================================================================
- * Voltage Ramp (linear, updates the digipot every RAMP_STEP_MS)
+ * I2C Slave Interface (device "konar,ch32v003_as_i2c_slave")
+ *
+ * Register map, multi-byte values are little-endian:
+ *   0x00  TARGET_V  float32  RW  Output voltage setpoint [V].
+ *                                Accepted: 12.0 .. LIMIT_V. Values below the
+ *                                ~12.5 V the divider can reach are raised to it.
+ *   0x04  LIMIT_V   float32  RW  Maximum allowed setpoint [V].
+ *                                Accepted: 12.0 .. 30.0 (hard limit).
+ *                                Lowering it below TARGET_V pulls TARGET_V down.
+ *   0x08  ENABLE    uint8    RW  bit0 = boost converter EN (PC3).
+ *
+ * A float only takes effect when all 4 of its bytes come in one write
+ * transaction. Rejected or partial writes leave the old value in place;
+ * after every write the registers are refreshed with the values in use,
+ * so reading them back shows what was actually applied.
  * ========================================================================== */
-#define RAMP_STEP_MS        10
+#define I2C_SLAVE_ADDRESS   0x42
 
-static void ramp_voltage_mv(uint32_t from_mv, uint32_t to_mv, uint32_t duration_ms) {
-    uint32_t steps = duration_ms / RAMP_STEP_MS;
-    int32_t  span  = (int32_t)to_mv - (int32_t)from_mv;
+#define REG_TARGET_V        0x00
+#define REG_LIMIT_V         0x04
+#define REG_ENABLE          0x08
+#define REG_COUNT           9
 
-    for (uint32_t i = 1; i <= steps; i++) {
-        uint32_t v = (uint32_t)((int32_t)from_mv + span * (int32_t)i / (int32_t)steps);
-        set_target_voltage_mv(v);
-        Delay_Ms(RAMP_STEP_MS);
+#define ENABLE_BOOST        (1u << 0)
+
+#define MIN_REQUEST_V       12.0f
+#define HARD_LIMIT_V        (MAXIMUM_OUTPUT_VOLTAGE_MV / 1000.0f)
+
+static volatile uint8_t i2c_regs[REG_COUNT];
+
+static float   target_v = MIN_TARGET_MV / 1000.0f;    // in use
+static float   limit_v  = HARD_LIMIT_V;               // in use
+static uint8_t enable   = 0;                          // in use
+
+static float reg_get_float(uint8_t reg) {
+    uint8_t raw[4];
+    for (int i = 0; i < 4; i++) raw[i] = i2c_regs[reg + i];
+    float v;
+    memcpy(&v, raw, sizeof(v));
+    return v;
+}
+
+static void reg_put_float(uint8_t reg, float v) {
+    uint8_t raw[4];
+    memcpy(raw, &v, sizeof(v));
+    for (int i = 0; i < 4; i++) i2c_regs[reg + i] = raw[i];
+}
+
+// Publish the values in use, also undoing rejected or partial writes
+static void publish_registers(void) {
+    reg_put_float(REG_TARGET_V, target_v);
+    reg_put_float(REG_LIMIT_V, limit_v);
+    i2c_regs[REG_ENABLE] = enable;
+}
+
+static void apply_target(float v) {
+    // Written so that NaN fails the check
+    if (!(v >= MIN_REQUEST_V && v <= limit_v)) {
+        return;
     }
-    set_target_voltage_mv(to_mv);
+    uint32_t mv = (uint32_t)(v * 1000.0f + 0.5f);
+    if (mv < MIN_TARGET_MV) {
+        mv = MIN_TARGET_MV;                 // physical bottom of the divider
+    }
+    if (set_target_voltage_mv(mv)) {
+        target_v = mv / 1000.0f;
+    }
+}
+
+static void apply_limit(float v) {
+    if (!(v >= MIN_REQUEST_V && v <= HARD_LIMIT_V)) {
+        return;
+    }
+    limit_v = v;
+    if (target_v > limit_v) {
+        apply_target(limit_v);
+    }
+}
+
+static void apply_enable(uint8_t v) {
+    enable = v & ENABLE_BOOST;
+    if (enable & ENABLE_BOOST) {
+        boost_on();
+    } else {
+        boost_off();
+    }
+}
+
+// True when the write [reg, reg+len) covered the whole field
+static bool write_covers(uint8_t reg, uint8_t len, uint8_t field, uint8_t size) {
+    return reg <= field && (uint16_t)reg + len >= (uint16_t)field + size;
+}
+
+// Called from the I2C interrupt on STOP, after a write or a read
+static void on_i2c_write(uint8_t reg, uint8_t length) {
+    // Read transactions and pointer-only writes also end up here
+    if (!i2c_slave_state.writing || length == 0) {
+        return;
+    }
+
+    // Limit first, so one write of TARGET+LIMIT checks the target against the new limit
+    if (write_covers(reg, length, REG_LIMIT_V, 4)) {
+        apply_limit(reg_get_float(REG_LIMIT_V));
+    }
+    if (write_covers(reg, length, REG_TARGET_V, 4)) {
+        apply_target(reg_get_float(REG_TARGET_V));
+    }
+    if (write_covers(reg, length, REG_ENABLE, 1)) {
+        apply_enable(i2c_regs[REG_ENABLE]);
+    }
+
+    publish_registers();
+}
+
+static void i2c_slave_init(void) {
+    funGpioInitAll();
+    funPinMode(PC1, GPIO_CFGLR_OUT_10Mhz_AF_OD);   // SDA
+    funPinMode(PC2, GPIO_CFGLR_OUT_10Mhz_AF_OD);   // SCL
+
+    publish_registers();
+    SetupI2CSlave(I2C_SLAVE_ADDRESS, i2c_regs, sizeof(i2c_regs), on_i2c_write, NULL, false);
 }
 
 /* ==========================================================================
- * 2) Main Routine
+ * Main
  * ========================================================================== */
-#define HIGH_VOLTAGE_MV     MAXIMUM_OUTPUT_VOLTAGE_MV   // full power = 30.0V
-#define LOW_VOLTAGE_MV      MIN_TARGET_MV               // 12V requested, ~12.5V is the lowest the divider can reach
-
 int main(void) {
     // Instantly turn OFF the boost from boost EN (before anything else, even clock setup)
     boost_en_init();
@@ -181,25 +258,12 @@ int main(void) {
     SystemInit();
     hardware_init();
 
-    // Startup: keep the boost off for 3 seconds
-    Delay_Ms(3000);
+    // Boost stays off at the lowest setpoint until the master enables it
+    set_target_voltage_mv(MIN_TARGET_MV);
 
-    set_target_voltage_mv(HIGH_VOLTAGE_MV);
-    boost_on();
+    i2c_slave_init();
 
     while (1) {
-        // On for 3s
-        Delay_Ms(3000);
-
-        // Ramp to off in 3s, then cut the boost
-        ramp_voltage_mv(HIGH_VOLTAGE_MV, LOW_VOLTAGE_MV, 3000);
-        boost_off();
-
-        // Off for 3s
-        Delay_Ms(3000);
-
-        // Ramp to on in 3s
-        boost_on();
-        ramp_voltage_mv(LOW_VOLTAGE_MV, HIGH_VOLTAGE_MV, 3000);
+        // Everything happens in the I2C interrupt
     }
 }
